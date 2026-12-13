@@ -254,22 +254,58 @@ function renderFacets(facets) {
 const drawer = $("#drawer");
 $("#drawer-close").addEventListener("click", closeDrawer);
 $(".drawer-backdrop").addEventListener("click", closeDrawer);
-let drawerRequest = 0;
-function closeDrawer() { drawerRequest++; drawer.classList.add("hidden"); document.body.classList.remove("modal-open"); }
+let drawerRequest;
+function closeDrawer() {
+  drawerRequest?.abort();
+  drawerRequest = null;
+  drawer.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+}
+
+// Optional requests only update their own panel. A late response must never
+// replace the editor or its draft, even when the user has changed assets.
+async function loadPanel(uuid, name, signal, render) {
+  const panel = $("#panel-" + name);
+  try {
+    const data = await api(`/api/assets/${uuid}/${name}`, { signal });
+    if (!signal.aborted && panel.isConnected) render(panel, data);
+  } catch {
+    if (!panel.isConnected || signal.reason?.name === "AbortError") return;
+    panel.className = "muted";
+    panel.textContent = name === "similar" ? "Similar assets unavailable." : "Embedded metadata unavailable.";
+  }
+}
+
+function renderSimilar(panel, { items }) {
+  if (!items.length) return;
+  panel.className = "detail-section";
+  panel.innerHTML = `<h4>Similar assets</h4><div class="similar-strip">${items.slice(0, 8).map(s =>
+    `<img src="/api/assets/${esc(s.uuid)}/thumb" data-uuid="${esc(s.uuid)}" title="${esc(s.title)}">`
+  ).join("")}</div>`;
+  for (const img of $$("img", panel)) img.onclick = () => openAsset(img.dataset.uuid);
+}
+
+function renderMetadata(panel, { iptc, exif }) {
+  const entries = [...Object.entries(iptc || {}), ...Object.entries(exif || {})];
+  if (!entries.length) return;
+  panel.className = "detail-section";
+  panel.innerHTML = `<h4>Embedded metadata (EXIF / IPTC)</h4>
+    <div class="kv-scroll">${entries.slice(0, 40).map(([k, v]) =>
+      `<div class="field-row"><span class="k">${esc(k)}</span><span class="v">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span></div>`
+    ).join("")}</div>`;
+}
 
 async function openAsset(uuid, draft = {}) {
   drawer.classList.remove("hidden");
   document.body.classList.add("modal-open");
   $("#drawer-body").innerHTML = '<p class="muted">Loading...</p>';
-  const current = ++drawerRequest;
-  const signal = AbortSignal.timeout(15000);
-  let d, meta, sim;
+  drawerRequest?.abort();
+  const current = new AbortController();
+  drawerRequest = current;
+  const signal = AbortSignal.any([current.signal, AbortSignal.timeout(15000)]);
+  let d;
   try {
-    [d, meta, sim] = await Promise.all([
-      api("/api/assets/" + uuid, { signal }),
-      api("/api/assets/" + uuid + "/metadata", { signal }),
-      api("/api/assets/" + uuid + "/similar", { signal }),
-    ]);
+    d = await api("/api/assets/" + uuid, { signal });
   } catch {
     if (current === drawerRequest) $("#drawer-body").textContent = "Could not load details. Reopen to retry.";
     return;
@@ -308,22 +344,20 @@ async function openAsset(uuid, draft = {}) {
         ${canEdit?`<input class="tag-add" id="tag-add" placeholder="+ add tag">`:""}
       </div></div>
 
-    ${sim.items.length?`<div class="detail-section"><h4>Similar assets</h4>
-      <div class="similar-strip">${sim.items.slice(0,8).map(s=>`<img src="/api/assets/${s.uuid}/thumb" data-uuid="${s.uuid}" title="${esc(s.title)}">`).join("")}</div></div>`:""}
+    <div id="panel-similar"></div>
 
     <div class="detail-section"><h4>Dublin Core</h4>
       ${Object.entries(dc).filter(([,v])=>v).map(([k,v])=>`<div class="field-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
       <div class="btn-row"><a class="btn btn-ghost" href="/oai?verb=GetRecord&metadataPrefix=oai_dc&identifier=oai::${a.uuid}" target="_blank">View OAI-PMH XML</a></div>
     </div>
 
-    ${Object.keys(meta.exif||{}).length||Object.keys(meta.iptc||{}).length?`<div class="detail-section"><h4>Embedded metadata (EXIF / IPTC)</h4>
-      <div class="kv-scroll">${[...Object.entries(meta.iptc||{}),...Object.entries(meta.exif||{})].slice(0,40).map(([k,v])=>`<div class="field-row"><span class="k">${esc(k)}</span><span class="v">${esc(typeof v==='object'?JSON.stringify(v):v)}</span></div>`).join("")}</div></div>`:""}
+    <div id="panel-metadata"></div>
 
     ${d.versions.length?`<div class="detail-section"><h4>Versions</h4>${d.versions.map(v=>`<div class="field-row"><span class="k">v${v.version_no}</span><span class="v">${esc(v.note||'')} &middot; ${fmtBytes(v.size)} &middot; ${(v.created_at||'').slice(0,10)}</span></div>`).join("")}</div>`:""}
   `;
 
-  // wire detail actions
-  $$("#drawer-body .similar-strip img").forEach(img => img.addEventListener("click", () => openAsset(img.dataset.uuid)));
+  loadPanel(uuid, "similar", signal, renderSimilar);
+  loadPanel(uuid, "metadata", signal, renderMetadata);
   if (canEdit) {
     // Compare rendered values, not database strings. Browsers normalize
     // line endings, nulls and dates before the user edits anything.
