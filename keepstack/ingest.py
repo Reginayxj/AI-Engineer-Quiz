@@ -33,8 +33,13 @@ def _set_tags(conn, asset_id: int, tags: list[tuple[str, float]], source: str) -
 
 
 def reindex_fts(asset_id: int) -> None:
-    """Rebuild the FTS row for an asset from its current state."""
-    conn = get_conn()
+    """Standalone entry point for CLI and maintenance jobs."""
+    with transaction() as conn:
+        write_fts(conn, asset_id)
+
+
+def write_fts(conn, asset_id: int) -> None:
+    """Refresh the index inside the caller's catalog transaction."""
     a = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
     if not a:
         return
@@ -61,7 +66,6 @@ def reindex_fts(asset_id: int) -> None:
             a["filename"] or "", " ".join(tags), meta_text, " ".join(custom),
         ),
     )
-    conn.commit()
 
 
 def reindex_embedding(asset_id: int) -> None:
@@ -155,7 +159,9 @@ def ingest_stream(
                 kws = [kws]
             _set_tags(conn, asset_id, [(k, 1.0) for k in kws], "embedded")
 
-    # AI enrichment (image only) after the row exists.
+        write_fts(conn, asset_id)
+
+    # Do not hold a write transaction while running optional enrichment.
     if run_ai and meta["media_type"] == "image":
         enr = ai.enrich_image(blob, meta["mime"])
         with transaction() as conn:
@@ -171,7 +177,8 @@ def ingest_stream(
                 vals.append(asset_id)
                 conn.execute(f"UPDATE assets SET {', '.join(updates)} WHERE id = ?", vals)
 
-    reindex_fts(asset_id)
+            write_fts(conn, asset_id)
+
     reindex_embedding(asset_id)
 
     return dict(get_conn().execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone())

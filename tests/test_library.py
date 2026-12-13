@@ -7,6 +7,7 @@ from urllib.parse import quote
 import pytest
 from fastapi.testclient import TestClient
 
+from keepstack import ingest
 from keepstack.app import app
 from keepstack.config import config
 from tests.harbor import MATCHES, SPECIAL, generate
@@ -131,3 +132,43 @@ def test_reindex_after_edits(client):
         assert json.loads(download(client, q="updated pier")[0]["tags"]) == []
     finally:
         assert client.delete(path).is_success
+
+
+def test_collection_counts_only_active(client):
+    launch, = client.get("/api/collections").json()["collections"]
+    assert launch["asset_count"] == listing(client, collection_id=launch["id"])["total"] == MATCHES + 7
+
+
+@pytest.mark.parametrize("name", [".", "..", "港口, + /?#%", "été & sea"])
+def test_remove_literal_tag(client, name):
+    uuid = listing(client, q="forest")["items"][0]["uuid"]
+    path = f"/api/assets/{uuid}/tags"
+    assert client.post(path, json={"name": name}).is_success
+    assert listing(client, tag=name)["total"] == 1
+    assert client.delete(path, params={"name": name}).is_success
+    assert download(client, tag=name) == []
+    assert listing(client, q="forest")["items"][0]["uuid"] == uuid
+
+
+@pytest.mark.parametrize("operation", ["metadata", "add", "remove"])
+def test_index_failure_rolls_back_catalog_and_search(client, monkeypatch, operation):
+    before = download(client, q="forest")
+    path = "/api/assets/" + before[0]["uuid"]
+    write = ingest.write_fts
+
+    def fail_after_write(conn, asset_id):
+        write(conn, asset_id)
+        raise RuntimeError("simulated index failure")
+
+    monkeypatch.setattr(ingest, "write_fts", fail_after_write)
+    with pytest.raises(RuntimeError, match="simulated index failure"):
+        if operation == "metadata":
+            client.patch(path, json={"title": "AfterFailure", "description": "Changed"})
+        elif operation == "add":
+            client.post(path + "/tags", json={"name": "AfterFailure"})
+        else:
+            client.delete(path + "/tags", params={"name": "approved"})
+
+    assert download(client, q="forest approved", tag="approved") == before
+    assert listing(client, q="AfterFailure")["total"] == 0
+    assert download(client, tag="AfterFailure") == []
