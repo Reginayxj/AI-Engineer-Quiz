@@ -56,7 +56,6 @@ def generate():
     add(308, title="Original", tags=(SPECIAL,))
 
 
-
 if __name__ == "__main__":
     generate()
     print(f"Created Launch fixture in {config.data_dir}")

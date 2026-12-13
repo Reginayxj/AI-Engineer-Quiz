@@ -61,6 +61,7 @@ $$(".nav-item").forEach(btn => btn.addEventListener("click", () => {
 const PAGE_SIZE = 12;
 let searchTimer, pending, optionsRequest;
 let offset = 0;
+let exporting = false, resultsReady = false;
 
 function searchParams() {
   const params = new URLSearchParams({ q: $("#search").value, sort: $("#sort").value });
@@ -131,6 +132,7 @@ function requestPage(start = 0, delay = 0) {
   $("#collection").value = state.collection;
   $("#media").value = state.media;
   renderTags();
+  resultsReady = false;
   $("#summary").textContent = "Loading…";
   $("#page").textContent = "";
   $("#grid").replaceChildren();
@@ -163,7 +165,8 @@ async function fetchPage(signal) {
     $("#page").textContent = total ? `Page ${offset / PAGE_SIZE + 1} of ${Math.ceil(total / PAGE_SIZE)}` : "";
     $("#prev").disabled = offset === 0;
     $("#next").disabled = offset + PAGE_SIZE >= total;
-    $("#export").disabled = false;
+    resultsReady = true;
+    $("#export").disabled = exporting;
   } catch {
     if (signal.aborted) return;
     optionsRequest = null;
@@ -174,12 +177,15 @@ async function fetchPage(signal) {
 
 $("#export").onclick = async () => {
   const button = $("#export");
-  const signal = pending.signal;
+  // A later page change should not cancel a download already requested.
+  const token = state.token;
+  exporting = true;
   button.disabled = true;
+  button.textContent = "Exporting…";
   try {
-    const response = await api("/api/assets/export.csv?" + searchParams(), { signal });
+    const response = await api("/api/assets/export.csv?" + searchParams());
     const blob = await response.blob();
-    if (signal.aborted) return;
+    if (token !== state.token) return;
     if (!blob.type.startsWith("text/csv")) throw new Error("Unexpected format");
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -187,9 +193,11 @@ $("#export").onclick = async () => {
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
   } catch {
-    if (!signal.aborted) toast("CSV download failed. Please try again.", "err");
+    toast("CSV download failed. Please try again.", "err");
   } finally {
-    if (!signal.aborted) button.disabled = false;
+    exporting = false;
+    button.textContent = "Export all CSV";
+    button.disabled = !resultsReady;
   }
 };
 
@@ -292,7 +300,7 @@ async function openAsset(uuid) {
       toast("Saved"); openAsset(uuid); loadLibrary();
     });
     $("#tag-add")?.addEventListener("keydown", async (e) => {
-      if (e.key === "Enter" && e.target.value.trim()) {
+      if (e.key === "Enter" && !e.isComposing && e.target.value.trim()) {
         await api("/api/assets/"+uuid+"/tags", { json: { name: e.target.value.trim() } });
         openAsset(uuid); loadLibrary();
       }

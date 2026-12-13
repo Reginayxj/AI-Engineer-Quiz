@@ -95,6 +95,18 @@ def download(client, **params):
     return list(reader)
 
 
+@pytest.mark.parametrize("sort", ["name", "largest", "newest", "oldest"])
+def test_without_keywords(client, sort):
+    # Without a keyword or collection, include assets outside Launch too.
+    params = {"tag": "approved", "exclude_tag": "internal", "sort": sort}
+    first = listing(client, **params, limit=200)
+    last = listing(client, **params, offset=200)
+    assert first["total"] == last["total"] == MATCHES + 5
+    assert [r["uuid"] for r in download(client, **params)] == [
+        item["uuid"] for item in first["items"] + last["items"]
+    ]
+
+
 def test_export_boundaries(client):
     assert client.get("/api/assets/export.csv", headers={"Authorization": ""}).status_code == 401
     for path in ("/api/assets", "/api/assets/export.csv"):
@@ -110,7 +122,8 @@ def test_reindex_after_edits(client):
     try:
         assert client.patch(path, json={"title": "Obsolete", "description": "Earlier"}).is_success
         assert listing(client, q="obsolete earlier")["total"] == 1
-        values = {"title": 'Updated, "新版"', "description": "Pier\n码头"}
+        # Cross the CSV buffer boundary within a quoted field.
+        values = {"title": 'Updated, "新版"', "description": "Pier\n码头" + "!" * 66000}
         assert client.patch(path, json=values).is_success
         for old in ("obsolete", "earlier"):
             assert listing(client, q=old)["total"] == 0
