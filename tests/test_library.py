@@ -2,15 +2,13 @@
 import csv
 import io
 import json
-import threading
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 
-from keepstack import db
 from keepstack.app import app
-from keepstack.config import Config, config
+from keepstack.config import config
 from tests.harbor import MATCHES, SPECIAL, generate
 
 FILTERS = {
@@ -23,22 +21,15 @@ FILTERS = {
 
 
 @pytest.fixture(scope="module")
-def client(tmp_path_factory):
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("KEEPSTACK_DATA_DIR", str(tmp_path_factory.mktemp("launch")))
-        patch.setenv("KEEPSTACK_AI_ENABLED", "false")
-        patch.setenv("KEEPSTACK_OCR_ENABLED", "false")
-        for key, value in vars(Config()).items():
-            patch.setattr(config, key, value)
-        patch.setattr(db, "_local", threading.local())
-        generate()
-        with TestClient(app) as session:
-            auth = session.post("/api/auth/login", json={
-                "username": config.admin_user, "password": config.admin_password,
-            })
-            session.headers["Authorization"] = "Bearer " + auth.json()["token"]
-            yield session
-        db.get_conn().close()
+def client(isolated_catalog):
+    generate()
+    with TestClient(app) as session:
+        auth = session.post("/api/auth/login", json={
+            "username": config.admin_user, "password": config.admin_password,
+        })
+        assert auth.is_success
+        session.headers["Authorization"] = "Bearer " + auth.json()["token"]
+        yield session
 
 
 def listing(client, **params):

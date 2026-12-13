@@ -6,20 +6,16 @@ repository. Run with:  python -m pytest -q
 import io
 import json
 import os
-import tempfile
 from pathlib import Path
 
 import pytest
 
-os.environ["KEEPSTACK_DATA_DIR"] = tempfile.mkdtemp(prefix="keepstack-test-")
-os.environ["KEEPSTACK_AI_ENABLED"] = "false"
+from PIL import Image
 
-from PIL import Image  # noqa: E402
-
-from keepstack import ai, ingest, ocr, search, standards, storage, thumbnails, vision  # noqa: E402
-from keepstack.auth import (hash_password, make_token, role_at_least,  # noqa: E402
+from keepstack import ai, ingest, ocr, search, standards, storage, thumbnails, vision
+from keepstack.auth import (hash_password, make_token, role_at_least,
                          verify_password, verify_token)
-from keepstack.db import get_conn, init_db  # noqa: E402
+from keepstack.db import get_conn, init_db
 
 
 def _img_bytes(color=(90, 130, 240), size=(400, 300)):
@@ -62,8 +58,14 @@ def _split_img_bytes():
     return buf.getvalue()
 
 
-def setup_module(_):
+@pytest.fixture(scope="module", autouse=True)
+def core_db(isolated_catalog):
     init_db()
+
+
+def test_catalog_isolation(isolated_catalog):
+    path = get_conn().execute("PRAGMA database_list").fetchone()["file"]
+    assert Path(path).parent == isolated_catalog
 
 
 def test_password_hashing():
@@ -319,8 +321,9 @@ def test_iiif_manifest_shape():
     assert service["id"].endswith(f"/iiif/3/{a['uuid']}")
 
 
-@pytest.mark.skipif(not vision.ready(), reason="local vision model not installed")
 def test_local_clip_cross_modal_similarity():
+    if not vision.ready():
+        pytest.skip("local vision runtime or model files unavailable")
     from PIL import ImageDraw, ImageFont
     data_dir = Path(os.environ["KEEPSTACK_DATA_DIR"])
 
@@ -346,7 +349,9 @@ def test_local_clip_cross_modal_similarity():
 
 
 @pytest.mark.skipif(not ocr.available(), reason="tesseract binary not installed")
-def test_ocr_makes_image_text_searchable():
+def test_ocr_makes_image_text_searchable(monkeypatch):
+    from keepstack.config import config
+    monkeypatch.setattr(config, "ocr_enabled", True)
     from PIL import ImageDraw, ImageFont
     img = Image.new("RGB", (900, 240), (255, 255, 255))
     draw = ImageDraw.Draw(img)
