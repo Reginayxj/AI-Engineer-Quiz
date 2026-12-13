@@ -10,7 +10,7 @@ import io
 import ipaddress
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import (Body, Depends, FastAPI, File, Form, HTTPException, Query,
                      Request, UploadFile)
@@ -173,21 +173,28 @@ async def upload_assets(
     return {"created": results}
 
 
-@app.get("/api/assets")
-def list_assets(
+def asset_query(
     q: str = "",
     media_type: Optional[str] = None,
-    tag: Optional[str] = None,
-    collection_id: Optional[int] = None,
-    status: str = "active",
-    sort: str = "newest",
-    mode: str = "keyword",
-    limit: int = Query(60, le=200),
-    offset: int = 0,
+    tag: list[str] = Query(default=[]),
+    exclude_tag: list[str] = Query(default=[]),
+    collection_id: Optional[int] = Query(None, ge=1, le=2**63 - 1),
+    sort: Literal["newest", "oldest", "name", "largest"] = "newest",
+    status: Literal["active"] = "active",
+    mode: Literal["keyword"] = "keyword",
+) -> search.AssetQuery:
+    return search.build_query(q=q, media_type=media_type, tags=tag, exclude_tags=exclude_tag,
+                              collection_id=collection_id, sort=sort)
+
+
+@app.get("/api/assets")
+def list_assets(
+    query: search.AssetQuery = Depends(asset_query),
+    limit: int = Query(60, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
     user: dict = Depends(require_user),
 ):
-    return search.search(q=q, media_type=media_type, tag=tag, collection_id=collection_id,
-                         status=status, sort=sort, mode=mode, limit=limit, offset=offset)
+    return search.page(query, limit, offset)
 
 
 def _get_asset_or_404(uuid: str) -> dict:
@@ -307,7 +314,7 @@ def add_tag(uuid: str, request: Request, body: dict = Body(...),
     return {"ok": True}
 
 
-@app.delete("/api/assets/{uuid}/tags/{name}")
+@app.delete("/api/assets/{uuid}/tags/{name:path}")
 def remove_tag(uuid: str, name: str, user: dict = Depends(require_role("contributor"))):
     a = _get_asset_or_404(uuid)
     with transaction() as conn:
