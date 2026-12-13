@@ -423,18 +423,36 @@ async function openAsset(uuid, draft = {}) {
 // ---------- upload ----------
 const uploadModal = $("#upload-modal");
 $("#btn-upload").addEventListener("click", () => { uploadModal.classList.remove("hidden"); document.body.classList.add("modal-open"); });
-$("#upload-cancel").addEventListener("click", () => { uploadModal.classList.add("hidden"); document.body.classList.remove("modal-open"); loadLibrary(); });
-$(".modal-backdrop").addEventListener("click", () => { uploadModal.classList.add("hidden"); document.body.classList.remove("modal-open"); });
+let uploadsChanged = false;
+
+// Refresh once on close, or on completion if the dialog was closed early.
+function refreshAfterUploads() {
+  if (!uploadsChanged || !uploadModal.classList.contains("hidden")) return;
+  uploadsChanged = false;
+  if (state.user) loadLibrary();
+}
+
+function closeUpload() {
+  uploadModal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+  refreshAfterUploads();
+}
+
+$("#upload-cancel").addEventListener("click", closeUpload);
+$(".modal-backdrop").addEventListener("click", closeUpload);
 const dz = $("#dropzone"), fileInput = $("#file-input");
 dz.addEventListener("click", () => fileInput.click());
 dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
 dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
 dz.addEventListener("drop", e => { e.preventDefault(); dz.classList.remove("drag"); uploadFiles(e.dataTransfer.files); });
-fileInput.addEventListener("change", () => uploadFiles(fileInput.files));
+fileInput.addEventListener("change", () => {
+  uploadFiles(fileInput.files);
+  fileInput.value = "";
+});
 
 async function uploadFiles(files) {
   const list = $("#upload-list");
-  for (const file of files) {
+  for (const file of [...files]) {
     const row = document.createElement("div");
     row.className = "upload-item"; row.innerHTML = `<span>${esc(file.name)}</span><span>uploading...</span>`;
     list.prepend(row);
@@ -442,10 +460,12 @@ async function uploadFiles(files) {
     try {
       const r = await api("/api/assets", { method: "POST", body: fd });
       const created = r.created[0];
+      if (!created.duplicate) uploadsChanged = true;
       row.classList.add(created.duplicate ? "dup" : "ok");
       row.lastChild.textContent = created.duplicate ? "duplicate (deduped)" : "done";
     } catch (err) { row.classList.add("err"); row.lastChild.textContent = "failed"; }
   }
+  refreshAfterUploads();
 }
 
 // ---------- collections ----------
