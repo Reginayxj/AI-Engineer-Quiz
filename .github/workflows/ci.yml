@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/**"]
   pull_request:
 
 jobs:
@@ -23,3 +23,11 @@ jobs:
         run: python -m pip install -e '.[dev]'
       - name: Run tests
         run: python -m pytest -q
+      - name: Install browser test tools
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m pip install -e '.[browser]'
+          python -m playwright install --with-deps chromium
+      - name: Verify library in Chromium
+        if: matrix.python-version == '3.12'
+        run: python -m pytest -q tests/browser_library.py
