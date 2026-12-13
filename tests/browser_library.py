@@ -1,15 +1,19 @@
 """Opt-in real browser checks. Run explicitly with pytest tests/browser_library.py."""
 import csv
+import io
 import os
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import pytest
 import uvicorn
 from playwright.sync_api import expect, sync_playwright
 
+from keepstack import ingest
 from keepstack.app import app
+from keepstack.db import get_conn, transaction
 from keepstack.config import config
 from tests.harbor import generate
 
@@ -85,9 +89,24 @@ def test_library_workflow(page):
     assert [r["uuid"] for r in rows[12:24]] == [
         card.get_attribute("data-uuid") for card in page.locator("#grid .card").all()
     ]
+    page.click("#prev")
+    seen = []
+    for number in range(1, 19):
+        expect(page.locator("#page")).to_have_text(f"Page {number} of 18")
+        ids = page.locator("#grid .card").evaluate_all("cards => cards.map(c => c.dataset.uuid)")
+        assert len(ids) == (12 if number < 18 else 1)
+        seen.extend(ids)
+        if number < 18:
+            page.click("#next")
+    assert len(set(seen)) == 205
+    assert seen == [r["uuid"] for r in rows]
+    expect(page.locator("#next")).to_be_disabled()
+    page.click("#prev")
+    expect(page.locator("#summary")).to_have_text("193–204 of 205 matches")
     page.select_option("#sort", "oldest")
     expect(page.locator("#prev")).to_be_disabled()
     expect(page.locator(".card .title").first).to_have_text("Harbor 0")
+    assert [r["uuid"] for r in download(page)] == seen[::-1]
     page.click("#next")
     expect(page.locator("#prev")).to_be_enabled()
     page.select_option("#exclude", "approved")
@@ -211,3 +230,103 @@ def test_search_timeout_recovers(page):
     assert held
     page.click("#retry")
     expect(page.locator("#grid .title")).to_have_text("Forest 306")
+
+
+@pytest.fixture
+def sample_file(page):
+    """Use a unique upload in the isolated catalog and retire it after this test."""
+    name = f"sample{uuid4().hex}.txt"
+    yield {"name": name, "mimeType": "text/plain", "buffer": name.encode()}
+    with transaction() as conn:
+        conn.execute("UPDATE assets SET status='deleted' WHERE filename=?", (name,))
+
+
+@pytest.fixture
+def editable(page, sample_file):
+    asset = ingest.ingest_stream(io.BytesIO(sample_file["buffer"]), sample_file["name"],
+                                 title="Orchard", run_ai=False)
+    with transaction() as conn:
+        conn.execute("UPDATE assets SET description=?, retention_until=? WHERE id=?",
+                     ('海边, "日出"\r\n第二行', "2027-09-01T14:15:43+00:00", asset["id"]))
+        ingest.write_fts(conn, asset["id"])
+    page.fill("#search", "orchard")
+    expect(page.locator(".card .title")).to_have_text("Orchard")
+    return asset["id"]
+
+
+def test_patch_only_changed_metadata(page, editable):
+    before = download(page)[0]
+    page.click(".card")
+    page.fill("#e-title", "Garden")
+    with page.expect_request(lambda req: req.method == "PATCH") as sent:
+        page.click("#d-save")
+    expect(page.locator(".detail-title")).to_have_text("Garden")
+    assert sent.value.post_data_json == {"title": "Garden"}
+    row = get_conn().execute("SELECT * FROM assets WHERE id=?", (editable,)).fetchone()
+    assert row["retention_until"] == "2027-09-01T14:15:43+00:00"
+    assert row["alt_text"] is None and row["dc_creator"] is None
+    assert row["rights_statement"] is None
+    page.click("#drawer-close")
+    expect(page.locator("#summary")).to_have_text("0 matches")
+    page.fill("#search", "garden")
+    expect(page.locator(".card .title")).to_have_text("Garden")
+    assert download(page) == [dict(before, title="Garden")]
+
+    # An intentional clear must still be sent.
+    page.click(".card")
+    page.fill("#e-description", "")
+    with page.expect_request(lambda req: req.method == "PATCH") as cleared:
+        page.click("#d-save")
+    assert cleared.value.post_data_json == {"description": ""}
+    expect(page.locator("#d-save")).to_be_enabled()
+    expect(page.locator("#e-description")).to_have_value("")
+    expect(page.locator("#toast")).to_have_text("Saved")
+    page.click("#drawer-close")
+    assert download(page)[0]["description"] == ""
+
+
+@pytest.mark.parametrize("endpoint", ["similar", "metadata"])
+def test_optional_panel_failure_does_not_block_editing(page, editable, endpoint):
+    page.route("**/" + endpoint, lambda route: route.fulfill(status=500))
+    page.click(".card")
+    expect(page.locator("#e-title")).to_be_visible()
+    page.fill("#e-description", "Updated while panel offline")
+    page.click("#d-save")
+    expect(page.locator("#toast")).to_have_text("Saved")
+    page.click("#drawer-close")
+    assert download(page)[0]["description"] == "Updated while panel offline"
+
+
+@pytest.mark.parametrize("close", ["button", "backdrop", "before_completion"])
+def test_upload_updates_library_and_export(page, sample_file, close):
+    page.select_option("#media", "document")
+    expect(page.locator("#summary")).to_have_text("1–1 of 1 matches")
+    page.click("#btn-upload")
+    pending = []
+    if close == "before_completion":
+        page.route("**/api/assets", pending.append, times=1)
+    with page.expect_request("**/api/assets"):
+        page.set_input_files("#file-input", sample_file)
+    if close != "before_completion":
+        expect(page.locator("#upload-list .ok")).to_be_visible()
+    if close == "button":
+        page.click("#upload-cancel")
+    else:
+        page.locator(".modal-backdrop").click(position={"x": 10, "y": 10})
+    if close == "before_completion":
+        pending[0].continue_()
+    expect(page.locator("#summary")).to_have_text("1–2 of 2 matches")
+    expect(page.locator("#media")).to_have_value("document")
+    assert {r["filename"] for r in download(page)} == {"brief.txt", sample_file["name"]}
+    expect(page.locator("#facet-media [data-media=document] .count")).to_have_text("2")
+
+
+def test_slow_similar_panel_does_not_block_or_reset_editor(page, editable):
+    pending = []
+    page.route("**/similar", pending.append, times=1)
+    with page.expect_request("**/similar"):
+        page.click(".card")
+    page.fill("#e-title", "Draft title", timeout=4000)
+    pending[0].fulfill(json={"items": [{"uuid": "other", "title": "Late response"}]})
+    expect(page.locator(".similar-strip img")).to_have_count(1)
+    expect(page.locator("#e-title")).to_have_value("Draft title")
