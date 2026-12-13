@@ -38,7 +38,7 @@ Bash 下将 `.venv/Scripts/python` 换成 `.venv/bin/python`，环境变量用 `
 ```
 
 - 常规测试 **51 通过，2 跳过**。安装 `.[ai-local]`，将 `KEEPSTACK_MODEL_DIR` 指向完整的 [CLIP 模型](keepstack/vision.py)，并在 PATH 中提供带英文数据的 Tesseract 后，**53 通过**。[组合测试](tests/test_library.py) 用独立的 Python 规则核对 486 组条件下的分页与导出结果。
-- [浏览器测试](tests/browser_library.py) **19 通过**。逐页核对 205 个 UUID 及导出顺序，覆盖乱序响应、翻页重试、下载失败及编辑后刷新。本机使用已安装的 Chrome，设置 `$env:KEEPSTACK_TEST_BROWSER = "chrome"` 可跳过 Chromium 安装。
+- [浏览器测试](tests/browser_library.py) **21 通过**。逐页核对 205 个 UUID 及导出顺序，覆盖乱序响应、翻页重试、下载失败及连续编辑后换行保留。本机使用已安装的 Chrome，设置 `$env:KEEPSTACK_TEST_BROWSER = "chrome"` 可跳过 Chromium 安装。
 
 ## 实现与限制
 

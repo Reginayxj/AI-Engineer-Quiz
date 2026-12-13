@@ -214,7 +214,7 @@ $("#export").onclick = async (event) => {
     });
     const blob = await response.blob();
     if (token !== state.token) return;
-    if (!blob.type.startsWith("text/csv")) throw new Error("Unexpected format");
+    if (!blob.size || blob.type.split(";")[0] !== "text/csv") throw new Error("Invalid CSV response");
     const link = document.createElement("a");
     // Add a UTF-8 signature for Excel while keeping the API plain UTF-8.
     link.href = URL.createObjectURL(new Blob(["\uFEFF", blob], { type: blob.type }));
@@ -338,7 +338,7 @@ async function openAsset(uuid, draft = {}) {
     ${canEdit ? `<div class="detail-section"><h4>Edit metadata</h4>
       <div class="edit-grid">
         <label>Title<input id="e-title" value="${esc(a.title)}"></label>
-        <label>Description<textarea id="e-description" rows="2">${esc(a.description)}</textarea></label>
+        <label>Description<textarea id="e-description" rows="2"></textarea></label>
         <label>Alt text (accessibility)<input id="e-alt_text" value="${esc(a.alt_text)}"></label>
         <label>Creator<input id="e-dc_creator" value="${esc(a.dc_creator)}"></label>
         <label>Rights / license<input id="e-rights_statement" value="${esc(a.rights_statement)}"></label>
@@ -367,6 +367,8 @@ async function openAsset(uuid, draft = {}) {
   loadPanel(uuid, "similar", signal, renderSimilar);
   loadPanel(uuid, "metadata", signal, renderMetadata);
   if (canEdit) {
+    // HTML parsing strips the first newline inside a textarea.
+    $("#e-description").value = a.description ?? "";
     // Compare rendered values, not database strings. Browsers normalize
     // line endings, nulls and dates before the user edits anything.
     const fields = $$(".edit-grid input, .edit-grid textarea");
