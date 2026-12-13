@@ -27,7 +27,7 @@ def generate():
             filename = "brief.txt"
         else:
             image = Image.new("RGB", (180, 100), (30, 70 + i % 130, i % 256))
-            ImageDraw.Draw(image).text((20, 40), f"Asset {i}", fill="white")
+            ImageDraw.Draw(image).text((90, 50), f"Asset {i}", anchor="mm", fill="white")
             image.save(buf, "PNG")
             filename = f"照片,{i}.png"
         buf.seek(0)

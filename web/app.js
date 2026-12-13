@@ -64,7 +64,8 @@ $$(".nav-item").forEach(btn => btn.addEventListener("click", () => {
 
 // ---------- library / search ----------
 const PAGE_SIZE = 12;
-let searchTimer, pending, optionsRequest;
+let searchTimer, pending;
+let refreshOptions = true;
 let offset = 0;
 let exporting = false, resultsReady = false;
 
@@ -130,8 +131,16 @@ $("#next").onclick = () => requestPage(offset + PAGE_SIZE);
 $("#retry").onclick = () => requestPage(offset);
 
 function loadLibrary() {
-  optionsRequest = null;
+  refreshOptions = true;
   requestPage();
+}
+
+async function filterOptions(signal) {
+  const [{ collections }, { tags }] = await Promise.all([
+    api("/api/collections", { signal }),
+    api("/api/tags", { signal }),
+  ]);
+  return { collections, tags };
 }
 
 function requestPage(start = 0, delay = 0) {
@@ -158,24 +167,23 @@ async function fetchPage(signal) {
   params.set("limit", PAGE_SIZE);
   params.set("offset", offset);
   try {
-    // Refresh choices on entry and edits. Reuse them while paging and typing.
-    optionsRequest ??= Promise.all([
-      api("/api/collections", { signal: AbortSignal.timeout(15000) }),
-      api("/api/tags", { signal: AbortSignal.timeout(15000) }),
-    ]);
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
-    const [data, [{ collections }, { tags }]] = await Promise.all([
-      api("/api/assets?" + params, { signal: deadline }), optionsRequest,
+    const [data, options] = await Promise.all([
+      api("/api/assets?" + params, { signal: deadline }),
+      refreshOptions ? filterOptions(deadline) : null,
     ]);
     if (signal.aborted) return;
     if (offset > 0 && offset >= data.total) {
       return requestPage(Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) * PAGE_SIZE);
     }
-    setOptions($("#collection"), collections.map(c => [String(c.id), c.name]), state.collection);
-    setOptions($("#media"), data.facets.media_types.map(m => [m.value, m.value]), state.media);
-    for (const key of ["include", "exclude"]) {
-      setOptions($("#" + key), tags.map(t => [t.name, t.name]));
+    if (options) {
+      const tags = options.tags.map(t => [t.name, t.name]);
+      setOptions($("#collection"), options.collections.map(c => [String(c.id), c.name]), state.collection);
+      setOptions($("#include"), tags);
+      setOptions($("#exclude"), tags);
+      refreshOptions = false;
     }
+    setOptions($("#media"), data.facets.media_types.map(m => [m.value, m.value]), state.media);
     renderFacets(data.facets);
     renderGrid(data.items);
     const total = data.total;
@@ -187,14 +195,14 @@ async function fetchPage(signal) {
     $("#export").disabled = exporting;
   } catch {
     if (signal.aborted) return;
-    optionsRequest = null;
     $("#summary").textContent = "Could not load assets.";
     $("#retry").classList.remove("hidden");
   }
 }
 
-$("#export").onclick = async () => {
-  const button = $("#export");
+$("#export").onclick = async (event) => {
+  const button = event.currentTarget;
+  const label = button.textContent;
   // A later page change should not cancel a download already requested.
   const token = state.token;
   exporting = true;
@@ -217,7 +225,7 @@ $("#export").onclick = async () => {
     toast("CSV download failed. Please try again.", "err");
   } finally {
     exporting = false;
-    button.textContent = "Export all CSV";
+    button.textContent = label;
     button.disabled = !resultsReady;
   }
 };
