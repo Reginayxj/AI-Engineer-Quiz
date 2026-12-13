@@ -1,13 +1,15 @@
 """Exercise the real login, query validation, FTS index and catalog."""
 import csv
 import io
+import itertools
 import json
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 
-from keepstack import ingest
+from keepstack import ingest, search
+from keepstack.db import get_conn
 from keepstack.app import app
 from keepstack.config import config
 from tests.harbor import MATCHES, SPECIAL, generate
@@ -172,3 +174,69 @@ def test_index_failure_rolls_back_catalog_and_search(client, monkeypatch, operat
     assert download(client, q="forest approved", tag="approved") == before
     assert listing(client, q="AfterFailure")["total"] == 0
     assert download(client, tag="AfterFailure") == []
+
+
+def test_legacy_semantic_mode_respects_filters(client):
+    params = dict(mode="semantic", q="harbor", tag="draft", collection_id=1)
+    result = listing(client, **params)
+    assert result["mode"] == "semantic"
+    assert result["total"] == 1
+    assert result["items"][0]["title"] == "Harbor 301"
+    assert "score" in result["items"][0]
+    assert listing(client, **params, exclude_tag="draft")["total"] == 0
+    assert client.get("/api/assets/export.csv", params=params).status_code == 422
+
+
+def test_full_library_counts(client):
+    counts = {t["name"]: t["c"] for t in client.get("/api/tags").json()["tags"]}
+    assert counts["approved"] == listing(client, tag="approved")["total"]
+    assert listing(client, q="海边")["total"] == MATCHES + 8
+    assert listing(client, q="港口")["total"] == 1
+
+
+def test_filter_matrix(client):
+    """Check 486 combinations against a Python oracle independent of build_query.
+
+    In this fixture the only occurrences of harbor/forest are title prefixes.
+    API validation, non-title FTS fields and authentication are tested separately.
+    """
+    conn = get_conn()
+    assets = conn.execute("SELECT * FROM assets WHERE status = 'active'").fetchall()
+    members = {r[0] for r in conn.execute(
+        "SELECT asset_id FROM collection_assets WHERE collection_id = 1")}
+    tags = {r["id"]: set() for r in assets}
+    for aid, name in conn.execute(
+        "SELECT asset_id, name FROM asset_tags JOIN tags ON tag_id = tags.id"
+    ):
+        if aid in tags:
+            tags[aid].add(name)
+
+    cases = itertools.product(
+        ["harbor", "forest", "  "], [None, 1, 777], [None, "image", "document"],
+        [[], ["Approved", "campaign", "approved"], ["campaigns"]],
+        [[], ["Internal", "draft"], ["approved"]], ["newest", "oldest"],
+    )
+    for case in cases:
+        q, collection, media, include, exclude, sort = case
+        required, forbidden = set(map(str.lower, include)), set(map(str.lower, exclude))
+        expected = [
+            r for r in assets
+            if r["title"].lower().startswith(q.strip())
+            and (collection is None or (collection == 1 and r["id"] in members))
+            and (not media or r["media_type"] == media)
+            and required <= tags[r["id"]] and forbidden.isdisjoint(tags[r["id"]])
+        ]
+        expected.sort(key=lambda r: (r["created_at"], r["id"]), reverse=sort == "newest")
+        query = search.build_query(q=q, collection_id=collection, media_type=media,
+                                   tags=include, exclude_tags=exclude, sort=sort)
+        ids = []
+        for offset in range(0, max(1, len(expected)), 12):
+            page = search.page(query, 12, offset)
+            assert page["total"] == len(expected), case
+            ids.extend(row["uuid"] for row in page["items"])
+        assert ids == [r["uuid"] for r in expected], case
+        rows = list(csv.DictReader(io.StringIO("".join(search.export_csv(query)), newline="")))
+        assert len(rows) == len(expected), case
+        for row, asset in zip(rows, expected):
+            assert json.loads(row.pop("tags")) == sorted(tags[asset["id"]]), case
+            assert all(v == (asset[k] or "") for k, v in row.items()), case

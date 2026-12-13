@@ -39,16 +39,20 @@ class AssetQuery:
     source: str
     params: tuple
     order: str
+    semantic_text: str = ""
 
 
 def build_query(*, q: str = "", media_type: Optional[str] = None,
                 collection_id: Optional[int] = None, tags=(), exclude_tags=(),
-                sort: str = "newest") -> AssetQuery:
+                sort: str = "newest", mode: str = "keyword") -> AssetQuery:
     """Keep placeholders in WHERE order and return at most one row per asset."""
     source = "FROM assets a"
     where = ["a.status = 'active'"]
     params = []
-    if q.strip():
+    semantic_text = q.strip() if mode == "semantic" else ""
+    if semantic_text:
+        where.append("a.embedding IS NOT NULL")
+    elif q.strip():
         terms = _fts_query(q)
         if terms:
             source += " JOIN asset_fts ON asset_fts.rowid = a.id"
@@ -79,10 +83,12 @@ def build_query(*, q: str = "", media_type: Optional[str] = None,
             where.append(f"(SELECT COUNT(*) {matching}) = ?")
             params.append(len(names))
 
-    return AssetQuery(source + " WHERE " + " AND ".join(where), tuple(params), SORTS[sort])
+    return AssetQuery(source + " WHERE " + " AND ".join(where), tuple(params), SORTS[sort], semantic_text)
 
 
 def page(query: AssetQuery, limit: int, offset: int) -> dict:
+    if query.semantic_text:
+        return _semantic_search(query, limit, offset)
     conn = get_conn()
     total = conn.execute(f"SELECT COUNT(*) {query.source}", query.params).fetchone()[0]
     rows = conn.execute(
@@ -131,24 +137,16 @@ def search(*, q: str = "", media_type: Optional[str] = None, tag: Optional[str] 
            collection_id: Optional[int] = None, sort: str = "newest", mode: str = "keyword",
            limit: int = 60, offset: int = 0) -> dict:
     """Convenience entry point for the original single-tag and semantic searches."""
-    if mode == "semantic" and q.strip():
-        return _semantic_search(q, media_type, "active", limit, offset)
     query = build_query(q=q, media_type=media_type, tags=[tag] if tag else [],
-                        collection_id=collection_id, sort=sort)
+                        collection_id=collection_id, sort=sort, mode=mode)
     return page(query, limit, offset)
 
 
-def _semantic_search(q, media_type, status, limit, offset) -> dict:
-    conn = get_conn()
-    qvec = ai.embed(q)
-    where = ["status = ?", "embedding IS NOT NULL"]
-    params: list = [status]
-    if media_type:
-        where.append("media_type = ?")
-        params.append(media_type)
-    rows = conn.execute(
-        f"SELECT * FROM assets WHERE {' AND '.join(where)}", params
-    ).fetchall()
+def _semantic_search(query, limit, offset) -> dict:
+    qvec = ai.embed(query.semantic_text)
+    rows = get_conn().execute(
+        f"SELECT a.* {query.source} ORDER BY {query.order}", query.params
+    )
     scored = []
     for r in rows:
         score = ai.cosine(qvec, ai.unpack_embedding(r["embedding"]))
@@ -160,7 +158,7 @@ def _semantic_search(q, media_type, status, limit, offset) -> dict:
         card = _card(dict(r))
         card["score"] = round(score, 4)
         items.append(card)
-    return {"total": len(scored), "items": items, "facets": _facets(status), "mode": "semantic"}
+    return {"total": len(scored), "items": items, "facets": _facets("active"), "mode": "semantic"}
 
 
 def more_like(asset_id: int, limit: int = 12) -> list[dict]:

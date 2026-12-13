@@ -181,10 +181,10 @@ def asset_query(
     collection_id: Optional[int] = Query(None, ge=1, le=2**63 - 1),
     sort: Literal["newest", "oldest", "name", "largest"] = "newest",
     status: Literal["active"] = "active",
-    mode: Literal["keyword"] = "keyword",
+    mode: Literal["keyword", "semantic"] = "keyword",
 ) -> search.AssetQuery:
     return search.build_query(q=q, media_type=media_type, tags=tag, exclude_tags=exclude_tag,
-                              collection_id=collection_id, sort=sort)
+                              collection_id=collection_id, sort=sort, mode=mode)
 
 
 @app.get("/api/assets")
@@ -200,6 +200,8 @@ def list_assets(
 @app.get("/api/assets/export.csv")
 def export_assets(query: search.AssetQuery = Depends(asset_query),
                   user: dict = Depends(require_user)):
+    if query.semantic_text:
+        raise HTTPException(422, "CSV export supports keyword searches only")
     return StreamingResponse(
         search.export_csv(query), media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="assets.csv"',
@@ -382,8 +384,10 @@ def asset_metadata(uuid: str, user: dict = Depends(require_user)):
 @app.get("/api/tags")
 def list_tags(user: dict = Depends(require_user)):
     rows = get_conn().execute(
-        "SELECT t.name, COUNT(at.asset_id) c FROM tags t "
-        "LEFT JOIN asset_tags at ON at.tag_id = t.id GROUP BY t.name ORDER BY c DESC, t.name").fetchall()
+        "SELECT t.name, COUNT(a.id) c FROM tags t "
+        "LEFT JOIN asset_tags at ON at.tag_id = t.id "
+        "LEFT JOIN assets a ON a.id = at.asset_id AND a.status = 'active' "
+        "GROUP BY t.name ORDER BY c DESC, t.name").fetchall()
     return {"tags": [dict(r) for r in rows]}
 
 
