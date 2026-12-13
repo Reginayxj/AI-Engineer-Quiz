@@ -30,11 +30,7 @@
         <strong>Keepstack</strong>
       </div>
       <div class="search-box">
-        <input id="search" placeholder="Search assets, tags, metadata...">
-        <select id="search-mode" title="Search mode">
-          <option value="keyword">Keyword</option>
-          <option value="semantic">Semantic</option>
-        </select>
+        <input id="search" type="search" aria-label="Search library" placeholder="Search assets, tags, metadata...">
       </div>
       <div class="topbar-right">
         <button id="btn-upload" class="btn btn-primary">Upload</button>
@@ -57,11 +53,11 @@
 
         <div id="facets" class="facets">
           <div class="facet-group">
-            <h4>Media type</h4>
+            <h4>Media · entire library</h4>
             <ul id="facet-media"></ul>
           </div>
           <div class="facet-group">
-            <h4>Top tags</h4>
+            <h4>Top tags · entire library</h4>
             <ul id="facet-tags"></ul>
           </div>
         </div>
@@ -72,17 +68,34 @@
           <div class="view-head">
             <h2 id="result-title">Library</h2>
             <div class="view-controls">
-              <span id="active-filter" class="chip hidden"></span>
-              <select id="sort">
-                <option value="newest">Newest</option>
-                <option value="oldest">Oldest</option>
+              <select id="sort" aria-label="Sort assets">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
                 <option value="name">Name</option>
                 <option value="largest">Largest</option>
               </select>
+              <button id="export" class="btn btn-primary" disabled>Export all CSV</button>
             </div>
           </div>
+          <div class="filters view-controls" role="group" aria-label="Library filters">
+            <label>Collection<select id="collection"><option value="">All collections</option></select></label>
+            <label>Media type<select id="media"><option value="">All types</option></select></label>
+            <label>Include all tags<select id="include"><option value="">Add tag…</option></select></label>
+            <label>Exclude any tag<select id="exclude"><option value="">Add tag…</option></select></label>
+            <button id="clear" class="btn btn-ghost">Clear filters</button>
+            <div id="chips"></div>
+          </div>
+          <div class="result-bar">
+            <span id="summary" role="status"></span>
+            <button class="btn hidden" id="retry">Retry</button>
+            <nav class="pager" aria-label="Results pages">
+              <button class="btn" id="prev" disabled>Previous</button>
+              <span id="page"></span>
+              <button class="btn" id="next" disabled>Next</button>
+            </nav>
+          </div>
           <div id="grid" class="grid"></div>
-          <div id="empty" class="empty hidden">No assets yet. Click Upload to get started.</div>
+          <div id="empty" class="empty hidden">No matching assets. Try changing or clearing the filters.</div>
         </div>
 
         <div id="view-collections" class="view hidden">
