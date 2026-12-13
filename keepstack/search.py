@@ -10,7 +10,11 @@ Facet counts describe the entire active library.
 """
 from __future__ import annotations
 
+import csv
+import io
+import json
 from dataclasses import dataclass
+from itertools import groupby
 from typing import Optional
 
 from . import ai
@@ -91,6 +95,36 @@ def page(query: AssetQuery, limit: int, offset: int) -> dict:
         "facets": _facets("active"),
         "mode": "keyword",
     }
+
+
+def export_csv(query: AssetQuery):
+    """Stream all matches. The unique id tie-breaker keeps each asset's tags together."""
+    rows = get_conn().execute(
+        f"""WITH matches AS (
+                SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type,
+                       a.created_at, a.size {query.source}
+            )
+            SELECT a.*, t.name AS tag FROM matches a
+            LEFT JOIN asset_tags at ON at.asset_id = a.id
+            LEFT JOIN tags t ON t.id = at.tag_id
+            ORDER BY {query.order}, t.name""",
+        query.params,
+    )
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer)
+    writer.writerow(["uuid", "title", "description", "filename", "media_type", "tags", "created_at"])
+    for _, group in groupby(rows, key=lambda row: row["id"]):
+        asset = next(group)
+        tags = [asset["tag"]] if asset["tag"] is not None else []
+        tags.extend(row["tag"] for row in group)
+        writer.writerow([asset["uuid"], asset["title"], asset["description"],
+                         asset["filename"], asset["media_type"],
+                         json.dumps(tags, ensure_ascii=False), asset["created_at"]])
+        if buffer.tell() >= 65536:
+            yield buffer.getvalue()
+            buffer.seek(0)
+            buffer.truncate()
+    yield buffer.getvalue()
 
 
 def search(*, q: str = "", media_type: Optional[str] = None, tag: Optional[str] = None,
