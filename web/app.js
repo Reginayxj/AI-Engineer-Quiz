@@ -9,15 +9,19 @@ async function api(path, opts = {}) {
   const headers = opts.headers || {};
   if (state.token) headers["Authorization"] = "Bearer " + state.token;
   if (opts.json) { opts.method ??= "POST"; headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); }
+  const token = state.token;
   const res = await fetch(path, { ...opts, headers });
+  if (token !== state.token || opts.signal?.aborted) throw new Error("Stale response");
   if (res.status === 401) { logout(); throw new Error("unauthorised"); }
   if (!res.ok) { const t = await res.text(); throw new Error(t || res.statusText); }
   return res.headers.get("content-type")?.includes("json") ? res.json() : res;
 }
 
+let toastTimer;
 function toast(msg, kind = "ok") {
   const t = $("#toast"); t.textContent = msg; t.className = "toast " + kind;
-  setTimeout(() => t.classList.add("hidden"), 2600);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
 }
 const fmtBytes = (b) => { if (!b) return "0 B"; const u = ["B","KB","MB","GB","TB"]; const i = Math.floor(Math.log(b)/Math.log(1024)); return (b/Math.pow(1024,i)).toFixed(i?1:0)+" "+u[i]; };
 const esc = (s) => (s ?? "").toString().replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -33,6 +37,7 @@ $("#login-form").addEventListener("submit", async (e) => {
 });
 $("#btn-logout").addEventListener("click", logout);
 function logout() { localStorage.removeItem("keepstack_token"); state.token = null; state.user = null;
+  clearTimeout(searchTimer); pending?.abort(); closeDrawer();
   $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); }
 
 function enterApp() {
@@ -40,7 +45,7 @@ function enterApp() {
   $("#user-label").textContent = `${state.user.username} (${state.user.role})`;
   const isAdmin = state.user.role === "admin";
   $$(".admin-only").forEach(el => el.classList.toggle("hidden", !isAdmin));
-  loadLibrary();
+  $('.nav-item[data-view="library"]').click();
 }
 
 // ---------- navigation ----------
@@ -94,7 +99,13 @@ function renderTags() {
   }
 }
 
-$("#search").oninput = () => requestPage(0, 250);
+$("#search").oninput = () => {
+  if ($("#view-library").classList.contains("hidden")) {
+    $('.nav-item[data-view="library"]').click();
+  } else {
+    requestPage(0, 250);
+  }
+};
 $("#sort").onchange = () => requestPage();
 for (const key of ["collection", "media", "include", "exclude"]) {
   $("#" + key).onchange = (e) => {
@@ -148,11 +159,18 @@ async function fetchPage(signal) {
   params.set("offset", offset);
   try {
     // Refresh choices on entry and edits. Reuse them while paging and typing.
-    optionsRequest ??= Promise.all([api("/api/collections"), api("/api/tags")]);
+    optionsRequest ??= Promise.all([
+      api("/api/collections", { signal: AbortSignal.timeout(15000) }),
+      api("/api/tags", { signal: AbortSignal.timeout(15000) }),
+    ]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
     const [data, [{ collections }, { tags }]] = await Promise.all([
-      api("/api/assets?" + params, { signal }), optionsRequest,
+      api("/api/assets?" + params, { signal: deadline }), optionsRequest,
     ]);
     if (signal.aborted) return;
+    if (offset > 0 && offset >= data.total) {
+      return requestPage(Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) * PAGE_SIZE);
+    }
     setOptions($("#collection"), collections.map(c => [String(c.id), c.name]), state.collection);
     setOptions($("#media"), data.facets.media_types.map(m => [m.value, m.value]), state.media);
     for (const key of ["include", "exclude"]) {
@@ -183,12 +201,15 @@ $("#export").onclick = async () => {
   button.disabled = true;
   button.textContent = "Exporting…";
   try {
-    const response = await api("/api/assets/export.csv?" + searchParams());
+    const response = await api("/api/assets/export.csv?" + searchParams(), {
+      signal: AbortSignal.timeout(120000),
+    });
     const blob = await response.blob();
     if (token !== state.token) return;
     if (!blob.type.startsWith("text/csv")) throw new Error("Unexpected format");
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    // Add a UTF-8 signature for Excel while keeping the API plain UTF-8.
+    link.href = URL.createObjectURL(new Blob(["\uFEFF", blob], { type: blob.type }));
     link.download = "assets.csv";
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 30000);
@@ -204,13 +225,14 @@ $("#export").onclick = async () => {
 function renderGrid(items) {
   $("#empty").classList.toggle("hidden", items.length > 0);
   $("#grid").innerHTML = items.map(a => `
-    <div class="card" data-uuid="${a.uuid}">
+    <button type="button" class="card" data-uuid="${a.uuid}">
       <img class="thumb" loading="lazy" src="/api/assets/${a.uuid}/thumb" alt="${esc(a.alt_text || a.title)}">
-      <div class="meta">
+      <span class="meta">
         <span class="title" title="${esc(a.title)}">${esc(a.title)}</span>
         <span class="sub"><span class="badge">${a.media_type}</span><span>${fmtBytes(a.size)}</span></span>
-      </div>
-    </div>`).join("");
+        <time class="muted" datetime="${esc(a.created_at)}">${esc(a.created_at.slice(0, 10))} UTC</time>
+      </span>
+    </button>`).join("");
   $$("#grid .card").forEach(c => c.addEventListener("click", () => openAsset(c.dataset.uuid)));
 }
 
@@ -232,17 +254,27 @@ function renderFacets(facets) {
 const drawer = $("#drawer");
 $("#drawer-close").addEventListener("click", closeDrawer);
 $(".drawer-backdrop").addEventListener("click", closeDrawer);
-function closeDrawer() { drawer.classList.add("hidden"); document.body.classList.remove("modal-open"); }
+let drawerRequest = 0;
+function closeDrawer() { drawerRequest++; drawer.classList.add("hidden"); document.body.classList.remove("modal-open"); }
 
-async function openAsset(uuid) {
+async function openAsset(uuid, draft = {}) {
   drawer.classList.remove("hidden");
   document.body.classList.add("modal-open");
   $("#drawer-body").innerHTML = '<p class="muted">Loading...</p>';
-  const [d, meta, sim] = await Promise.all([
-    api("/api/assets/" + uuid),
-    api("/api/assets/" + uuid + "/metadata"),
-    api("/api/assets/" + uuid + "/similar"),
-  ]);
+  const current = ++drawerRequest;
+  const signal = AbortSignal.timeout(15000);
+  let d, meta, sim;
+  try {
+    [d, meta, sim] = await Promise.all([
+      api("/api/assets/" + uuid, { signal }),
+      api("/api/assets/" + uuid + "/metadata", { signal }),
+      api("/api/assets/" + uuid + "/similar", { signal }),
+    ]);
+  } catch {
+    if (current === drawerRequest) $("#drawer-body").textContent = "Could not load details. Reopen to retry.";
+    return;
+  }
+  if (current !== drawerRequest) return;
   const a = d.asset;
   const canEdit = ["admin","editor","contributor"].includes(state.user.role);
   const preview = a.media_type === "image"
@@ -272,7 +304,7 @@ async function openAsset(uuid) {
 
     <div class="detail-section"><h4>Tags</h4>
       <div class="tag-row" id="tag-row">
-        ${d.tags.map(t => `<span class="tag ${t.source==='ai'?'ai':''}">${esc(t.name)}${canEdit?`<span class="rm" data-tag="${esc(t.name)}">&times;</span>`:""}</span>`).join("")}
+        ${d.tags.map(t => `<span class="tag ${t.source==='ai'?'ai':''}">${esc(t.name)}${canEdit?`<button type="button" class="rm" aria-label="Remove ${esc(t.name)}" data-tag="${esc(t.name)}">&times;</button>`:""}</span>`).join("")}
         ${canEdit?`<input class="tag-add" id="tag-add" placeholder="+ add tag">`:""}
       </div></div>
 
@@ -293,22 +325,48 @@ async function openAsset(uuid) {
   // wire detail actions
   $$("#drawer-body .similar-strip img").forEach(img => img.addEventListener("click", () => openAsset(img.dataset.uuid)));
   if (canEdit) {
-    $("#d-save")?.addEventListener("click", async () => {
-      const body = {};
-      ["title","description","alt_text","dc_creator","rights_statement","retention_until"].forEach(f => { const el = $("#e-"+f); if (el) body[f] = el.value; });
-      await api("/api/assets/"+uuid, { method: "PATCH", json: body });
-      toast("Saved"); openAsset(uuid); loadLibrary();
-    });
-    $("#tag-add")?.addEventListener("keydown", async (e) => {
-      if (e.key === "Enter" && !e.isComposing && e.target.value.trim()) {
-        await api("/api/assets/"+uuid+"/tags", { json: { name: e.target.value.trim() } });
-        openAsset(uuid); loadLibrary();
+    // A tag edit reloads the drawer. Retain any metadata still being typed.
+    for (const [id, value] of Object.entries(draft)) {
+      $("#" + id).value = value;
+    }
+    async function saveEdit(path, opts) {
+      const unsaved = {};
+      if (path) {
+        for (const field of $$(".edit-grid input, .edit-grid textarea")) {
+          if (field.value !== field.defaultValue) unsaved[field.id] = field.value;
+        }
       }
-    });
-    $$("#tag-row .rm").forEach(rm => rm.addEventListener("click", async () => {
-      await api("/api/assets/"+uuid+"/tags?" + new URLSearchParams({ name: rm.dataset.tag }), { method: "DELETE" });
-      openAsset(uuid); loadLibrary();
-    }));
+      const controls = $$("#drawer-body input, #drawer-body textarea, #d-save, #tag-row .rm");
+      controls.forEach(el => el.disabled = true);
+      try {
+        await api("/api/assets/" + uuid + path, { ...opts, signal: AbortSignal.timeout(30000) });
+        if (current === drawerRequest) {
+          toast(path ? "Tag updated" : "Saved");
+          openAsset(uuid, unsaved);
+        }
+        loadLibrary();
+      } catch {
+        if (current === drawerRequest) {
+          controls.forEach(el => el.disabled = false);
+          toast("Could not confirm changes. Check and retry.", "err");
+        }
+      }
+    }
+
+    $("#d-save").onclick = () => {
+      const body = {};
+      for (const key of ["title", "description", "alt_text", "dc_creator", "rights_statement", "retention_until"]) {
+        body[key] = $("#e-" + key).value;
+      }
+      saveEdit("", { method: "PATCH", json: body });
+    };
+    $("#tag-add").onkeydown = (e) => {
+      const name = e.target.value.trim();
+      if (e.key === "Enter" && !e.isComposing && name) saveEdit("/tags", { json: { name } });
+    };
+    for (const rm of $$("#tag-row .rm")) {
+      rm.onclick = () => saveEdit("/tags?" + new URLSearchParams({ name: rm.dataset.tag }), { method: "DELETE" });
+    }
     $("#d-share")?.addEventListener("click", async () => {
       const r = await api("/api/shares", { json: { target_type: "asset", target_id: a.id, permission: "download" } });
       await navigator.clipboard?.writeText(r.url).catch(()=>{});

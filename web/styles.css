@@ -148,6 +148,7 @@ button, input, select { font-family: inherit; font-size: inherit; }
 /* ---------- grid ---------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--s3); }
 .card {
+  padding: 0; text-align: left; color: var(--text);
   background: var(--base-1); border: 1px solid var(--base-3); border-radius: var(--radius);
   overflow: hidden; cursor: pointer; transition: transform .15s, border-color .15s; display: flex; flex-direction: column;
 }
@@ -155,6 +156,7 @@ button, input, select { font-family: inherit; font-size: inherit; }
 .card .thumb { aspect-ratio: 1; background: var(--base-0); display: block; width: 100%; object-fit: cover; }
 .card .meta { padding: var(--s2); display: flex; flex-direction: column; gap: 4px; }
 .card .meta .title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card time { font-size: 12px; }
 .card .meta .sub { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
 .badge { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); }
 .empty { padding: var(--s5); text-align: center; color: var(--muted); }
@@ -188,7 +190,7 @@ button, input, select { font-family: inherit; font-size: inherit; }
   border: 1px solid var(--base-3); border-radius: 999px; padding: 4px var(--s2); font-size: 13px;
 }
 .tag.ai { border-color: var(--accent); color: var(--accent); }
-.tag .rm { cursor: pointer; color: var(--muted); }
+.tag .rm { background: none; border: 0; padding: 0 4px; cursor: pointer; color: var(--muted); }
 .tag-add { background: var(--base-0); border: 1px dashed var(--base-3); border-radius: 999px; padding: 4px var(--s2); color: var(--text); width: 120px; }
 .similar-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
 .similar-strip img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); cursor: pointer; border: 1px solid var(--base-3); }
