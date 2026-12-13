@@ -325,17 +325,25 @@ async function openAsset(uuid, draft = {}) {
   // wire detail actions
   $$("#drawer-body .similar-strip img").forEach(img => img.addEventListener("click", () => openAsset(img.dataset.uuid)));
   if (canEdit) {
-    // A tag edit reloads the drawer. Retain any metadata still being typed.
-    for (const [id, value] of Object.entries(draft)) {
-      $("#" + id).value = value;
+    // Compare rendered values, not database strings. Browsers normalize
+    // line endings, nulls and dates before the user edits anything.
+    const fields = $$(".edit-grid input, .edit-grid textarea");
+    const initial = new Map(fields.map(field => [field, field.value]));
+    for (const field of fields) {
+      const key = field.id.slice(2);
+      if (key in draft) field.value = draft[key];
     }
-    async function saveEdit(path, opts) {
-      const unsaved = {};
-      if (path) {
-        for (const field of $$(".edit-grid input, .edit-grid textarea")) {
-          if (field.value !== field.defaultValue) unsaved[field.id] = field.value;
-        }
+
+    function changedMetadata() {
+      const changes = {};
+      for (const field of fields) {
+        if (field.value !== initial.get(field)) changes[field.id.slice(2)] = field.value;
       }
+      return changes;
+    }
+
+    async function saveEdit(path, opts) {
+      const unsaved = path ? changedMetadata() : {};
       const controls = $$("#drawer-body input, #drawer-body textarea, #d-save, #tag-row .rm");
       controls.forEach(el => el.disabled = true);
       try {
@@ -354,10 +362,8 @@ async function openAsset(uuid, draft = {}) {
     }
 
     $("#d-save").onclick = () => {
-      const body = {};
-      for (const key of ["title", "description", "alt_text", "dc_creator", "rights_statement", "retention_until"]) {
-        body[key] = $("#e-" + key).value;
-      }
+      const body = changedMetadata();
+      if (!Object.keys(body).length) return toast("No changes to save");
       saveEdit("", { method: "PATCH", json: body });
     };
     $("#tag-add").onkeydown = (e) => {
