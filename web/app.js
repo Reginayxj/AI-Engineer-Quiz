@@ -127,7 +127,7 @@ $("#clear").onclick = () => {
 };
 $("#prev").onclick = () => requestPage(offset - PAGE_SIZE);
 $("#next").onclick = () => requestPage(offset + PAGE_SIZE);
-$("#retry").onclick = () => loadLibrary();
+$("#retry").onclick = () => requestPage(offset);
 
 function loadLibrary() {
   optionsRequest = null;

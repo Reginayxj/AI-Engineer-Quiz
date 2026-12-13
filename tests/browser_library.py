@@ -161,6 +161,16 @@ def test_failed_search_then_retry(page):
     expect(page.locator("#export")).to_be_enabled()
 
 
+def test_retry_keeps_requested_page_and_filters(page):
+    page.select_option("#include", "campaign")
+    expect(page.locator("#summary")).to_have_text("1–12 of 211 matches")
+    page.route("**/api/assets?*", lambda route: route.abort(), times=1)
+    page.click("#next")
+    page.click("#retry")
+    expect(page.locator("#summary")).to_have_text("13–24 of 211 matches")
+    assert page.locator(".card").first.get_attribute("data-uuid") == download(page)[12]["uuid"]
+
+
 @pytest.mark.parametrize("failure", [401, 500, "html", "disconnect"])
 def test_failed_download(page, failure):
     def fail(route):
