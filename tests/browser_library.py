@@ -171,13 +171,15 @@ def test_retry_keeps_requested_page_and_filters(page):
     assert page.locator(".card").first.get_attribute("data-uuid") == download(page)[12]["uuid"]
 
 
-@pytest.mark.parametrize("failure", [401, 500, "html", "disconnect"])
+@pytest.mark.parametrize("failure", [401, 500, "html", "empty", "disconnect"])
 def test_failed_download(page, failure):
     def fail(route):
         if failure == "disconnect":
             route.abort("connectionreset")
         elif failure == "html":
             route.fulfill(content_type="text/html", body="Temporarily unavailable")
+        elif failure == "empty":
+            route.fulfill(status=200, content_type="text/csv", body="")
         else:
             route.fulfill(status=failure)
 
@@ -293,6 +295,28 @@ def test_patch_only_changed_metadata(page, editable):
     expect(page.locator("#toast")).to_have_text("Saved")
     page.click("#drawer-close")
     assert download(page)[0]["description"] == ""
+
+
+def test_description_keeps_leading_newline_across_edits(page, editable):
+    text = '\n海边, "日出"\n第二行'
+    page.click(".card")
+    page.fill("#e-description", text)
+    page.click("#d-save")
+    expect(page.locator("#toast")).to_have_text("Saved")
+    page.click("#drawer-close")
+    assert download(page)[0]["description"] == text
+
+    page.click(".card")
+    description = page.locator("#e-description")
+    expect(description).to_have_value(text)
+    description.press("Control+End")
+    page.keyboard.insert_text(" shoreline")
+    page.click("#d-save")
+    expect(page.locator("#d-save")).to_be_enabled()
+    page.click("#drawer-close")
+    page.fill("#search", "shoreline")
+    expect(page.locator(".card .title")).to_have_text("Orchard")
+    assert download(page)[0]["description"] == text + " shoreline"
 
 
 @pytest.mark.parametrize("endpoint", ["similar", "metadata"])
